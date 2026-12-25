@@ -17,10 +17,56 @@ const EMISSION_FACTORS = {
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, PAYMENT-SIGNATURE, X-PAYMENT",
+  "Access-Control-Expose-Headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE",
   "Content-Type": "application/json; charset=utf-8",
 };
+
+const DEFAULT_FACILITATOR_URL = "https://x402.org/facilitator";
+const BASE_SEPOLIA_USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
+const DEFAULT_PAY_TO = "0x000000000000000000000000000000000000dEaD";
+
+function encodeBase64Json(obj) {
+  const bytes = new TextEncoder().encode(JSON.stringify(obj));
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function decodeBase64Json(b64) {
+  const norm = b64.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = norm.length % 4 === 0 ? "" : "=".repeat(4 - (norm.length % 4));
+  const bin = atob(norm + pad);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+function buildBatchPaymentRequired(resourceUrl, env = {}) {
+  const amount = env.X402_BATCH_AMOUNT_ATOMIC || "2000"; // $0.002 USDC
+  return {
+    x402Version: 2,
+    error: "Payment required for POST /api/verify/batch (signed multi-snapshot provenance bundle)",
+    resource: {
+      url: resourceUrl,
+      description: "Cross-verify 1..10 grid+climate snapshots with SHA-256 bundle provenance",
+      mimeType: "application/json",
+    },
+    accepts: [
+      {
+        scheme: "exact",
+        network: env.X402_NETWORK || "eip155:84532",
+        amount,
+        maxAmountRequired: amount,
+        asset: env.X402_ASSET || BASE_SEPOLIA_USDC,
+        payTo: env.X402_PAY_TO || DEFAULT_PAY_TO,
+        maxTimeoutSeconds: 60,
+        extra: { name: "USDC", version: "2" },
+      },
+    ],
+  };
+}
 
 export function estimateIntensityFromMix(mixPct) {
   let total = 0;
@@ -142,7 +188,7 @@ async function sha256Hex(obj) {
 }
 
 export default {
-  async fetch(request) {
+  async fetch(request, env = {}, _ctx = null, fetchImpl = fetch) {
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
@@ -154,9 +200,134 @@ export default {
           JSON.stringify({
             service: "opengrid-ledger",
             status: "ok",
-            endpoints: ["/api/grid", "/api/climate", "/api/verify", "/api/worldbank"],
+            endpoints: [
+              "/api/grid",
+              "/api/climate",
+              "/api/verify",
+              "/api/worldbank",
+              "/.well-known/x402",
+              "POST /api/verify/batch",
+            ],
           }),
           { status: 200, headers: CORS_HEADERS }
+        );
+      }
+
+      if (request.method === "GET" && url.pathname === "/.well-known/x402") {
+        const pr = buildBatchPaymentRequired(`${url.origin}/api/verify/batch`, env);
+        return new Response(
+          JSON.stringify({
+            x402Version: 2,
+            service: "opengrid-ledger",
+            facilitator: env.X402_FACILITATOR_URL || DEFAULT_FACILITATOR_URL,
+            freeEndpoints: ["/api/grid", "/api/climate", "/api/verify", "/api/worldbank"],
+            paidEndpoints: [{ route: "POST /api/verify/batch", accepts: pr.accepts }],
+          }),
+          { status: 200, headers: CORS_HEADERS }
+        );
+      }
+
+      if (request.method === "POST" && url.pathname === "/api/verify/batch") {
+        const pr = buildBatchPaymentRequired(request.url, env);
+        const auth = request.headers.get("Authorization") || "";
+        const apiKeyOk = Boolean(env.OPENGRID_API_KEY && auth === `Bearer ${env.OPENGRID_API_KEY}`);
+        let settledHeader = null;
+
+        if (!apiKeyOk) {
+          const rawPay = request.headers.get("PAYMENT-SIGNATURE") || request.headers.get("X-PAYMENT");
+          if (!rawPay) {
+            return new Response(JSON.stringify(pr, null, 2), {
+              status: 402,
+              headers: { ...CORS_HEADERS, "PAYMENT-REQUIRED": encodeBase64Json(pr) },
+            });
+          }
+          let paymentPayload;
+          try {
+            paymentPayload = decodeBase64Json(rawPay);
+          } catch (err) {
+            return new Response(JSON.stringify({ ...pr, error: `Invalid payment header: ${err.message}` }), {
+              status: 402,
+              headers: { ...CORS_HEADERS, "PAYMENT-REQUIRED": encodeBase64Json(pr) },
+            });
+          }
+          const facilitator = (env.X402_FACILITATOR_URL || DEFAULT_FACILITATOR_URL).replace(/\/+$/, "");
+          const verRes = await fetchImpl(`${facilitator}/verify`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify({
+              x402Version: paymentPayload.x402Version ?? 2,
+              paymentPayload,
+              paymentRequirements: pr.accepts[0],
+            }),
+          });
+          const verData = await verRes.json().catch(() => ({}));
+          if (!verRes.ok || !verData.isValid) {
+            return new Response(
+              JSON.stringify({ ...pr, error: `Payment verification failed: ${verData.invalidReason || verRes.status}` }),
+              { status: 402, headers: { ...CORS_HEADERS, "PAYMENT-REQUIRED": encodeBase64Json(pr) } }
+            );
+          }
+          const settleRes = await fetchImpl(`${facilitator}/settle`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify({
+              x402Version: paymentPayload.x402Version ?? 2,
+              paymentPayload,
+              paymentRequirements: pr.accepts[0],
+            }),
+          });
+          const settleData = await settleRes.json().catch(() => ({}));
+          if (!settleRes.ok || !settleData.success) {
+            return new Response(
+              JSON.stringify({ ok: false, error: `Settlement failed: ${settleData.errorReason || settleRes.status}` }),
+              { status: 402, headers: CORS_HEADERS }
+            );
+          }
+          settledHeader = encodeBase64Json({
+            success: true,
+            transaction: settleData.transaction || settleData.txHash || null,
+            network: settleData.network || pr.accepts[0].network,
+          });
+        }
+
+        let body;
+        try {
+          body = await request.json();
+        } catch {
+          return new Response(JSON.stringify({ error: "Invalid JSON body" }), { status: 400, headers: CORS_HEADERS });
+        }
+        const snapshots = body?.snapshots;
+        if (!Array.isArray(snapshots) || snapshots.length === 0 || snapshots.length > 10) {
+          return new Response(
+            JSON.stringify({ error: "Provide `snapshots` array of 1..10 `{ grid, climate }` objects" }),
+            { status: 400, headers: CORS_HEADERS }
+          );
+        }
+
+        const reports = [];
+        for (const snap of snapshots) {
+          const report = verifySnapshot(snap.grid || {}, snap.climate || {});
+          report.provenance_sha256 = await sha256Hex({
+            grid: report.grid,
+            climate: report.climate,
+            implied_intensity_gco2_kwh: report.implied_intensity_gco2_kwh,
+          });
+          reports.push(report);
+        }
+        const bundleSha256 = await sha256Hex(reports.map((r) => r.provenance_sha256));
+        const headers = { ...CORS_HEADERS };
+        if (settledHeader) {
+          headers["PAYMENT-RESPONSE"] = settledHeader;
+          headers["X-PAYMENT-RESPONSE"] = settledHeader;
+        }
+        return new Response(
+          JSON.stringify({
+            status: reports.every((r) => r.status === "pass") ? "pass" : "warn",
+            count: reports.length,
+            bundle_provenance_sha256: bundleSha256,
+            reports,
+          }),
+          { status: 200, headers }
         );
       }
 
