@@ -96,6 +96,11 @@
       </div>
     </div>
 
+    <div class="card" style="margin-bottom: 1rem;">
+      <h2>World Bank Renewable Energy (% of Total Final Energy)</h2>
+      <div id="wb-list" class="muted">Loading World Bank Open Data...</div>
+    </div>
+
     <div class="card">
       <h2>Provenance Digest (SHA-256)</h2>
       <code id="provenance">--</code>
@@ -109,6 +114,33 @@
 
   <script>
     const API_URL = "https://an-lin-opengrid-ledger.moonlightlabs.workers.dev/api/verify";
+    const WB_URL = "https://an-lin-opengrid-ledger.moonlightlabs.workers.dev/api/worldbank";
+
+    async function loadWorldBank() {
+      try {
+        const res = await fetch(WB_URL);
+        const data = await res.json();
+        const latestByCountry = {};
+        for (const r of data.records || []) {
+          if (!latestByCountry[r.country_iso3] || r.year > latestByCountry[r.country_iso3].year) {
+            latestByCountry[r.country_iso3] = r;
+          }
+        }
+        const rows = Object.values(latestByCountry);
+        document.getElementById("wb-list").innerHTML = rows.length
+          ? rows
+              .map(
+                (r) =>
+                  `<div class="bar-row"><span class="bar-label">${r.country_iso3}</span>` +
+                  `<div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, r.renewable_pct)}%"></div></div>` +
+                  `<span class="bar-val">${r.renewable_pct.toFixed(1)}% (${r.year})</span></div>`
+              )
+              .join("")
+          : "No recent records.";
+      } catch (err) {
+        document.getElementById("wb-list").textContent = `World Bank fetch error: ${err.message}`;
+      }
+    }
 
     async function load() {
       try {
@@ -163,6 +195,7 @@
     }
 
     load();
+    loadWorldBank();
   </script>
 </body>
 </html>
