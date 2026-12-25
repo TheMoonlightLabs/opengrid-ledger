@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpenGrid Ledger — Live Climate &amp; Energy Verification</title>
+  <style>
+    :root {
+      --bg: #0b1220;
+      --card: #131c31;
+      --border: #24324d;
+      --text: #e6edf7;
+      --muted: #93a4c3;
+      --pass: #22c55e;
+      --warn: #f59e0b;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 2rem 1rem;
+    }
+    .container { max-width: 920px; margin: 0 auto; }
+    header { margin-bottom: 1.5rem; }
+    h1 { margin: 0 0 0.25rem; font-size: 1.75rem; }
+    .subtitle { color: var(--muted); margin: 0; font-size: 0.95rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.1rem;
+    }
+    .card h2 { margin: 0 0 0.75rem; font-size: 1.05rem; color: var(--accent); }
+    .metric { font-size: 2rem; font-weight: 700; margin: 0.25rem 0; }
+    .muted { color: var(--muted); font-size: 0.85rem; }
+    .badge {
+      display: inline-block;
+      padding: 0.15rem 0.55rem;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .badge.pass { background: rgba(34, 197, 94, 0.15); color: var(--pass); border: 1px solid rgba(34, 197, 94, 0.4); }
+    .badge.warn { background: rgba(245, 158, 11, 0.15); color: var(--warn); border: 1px solid rgba(245, 158, 11, 0.4); }
+    .bar-row { display: flex; align-items: center; gap: 0.5rem; margin: 0.35rem 0; font-size: 0.88rem; }
+    .bar-label { width: 80px; text-transform: capitalize; color: var(--muted); }
+    .bar-track { flex: 1; height: 10px; background: #0b1220; border-radius: 999px; overflow: hidden; }
+    .bar-fill { height: 100%; background: var(--accent); }
+    .bar-val { width: 48px; text-align: right; font-variant-numeric: tabular-nums; }
+    .check-item { padding: 0.5rem 0; border-bottom: 1px solid var(--border); font-size: 0.9rem; }
+    .check-item:last-child { border-bottom: none; }
+    code { background: #0b1220; padding: 0.15rem 0.35rem; border-radius: 4px; font-size: 0.82rem; word-break: break-all; }
+    footer { margin-top: 1.5rem; color: var(--muted); font-size: 0.85rem; }
+    a { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>OpenGrid Ledger</h1>
+      <p class="subtitle">Reproducible cross-verification of UK National Grid Carbon Intensity &amp; Open-Meteo climate telemetry.</p>
+    </header>
+
+    <div class="grid">
+      <div class="card">
+        <h2>Verification Status</h2>
+        <div id="overall-status" class="metric">Loading...</div>
+        <div id="window" class="muted">Fetching live snapshot...</div>
+      </div>
+      <div class="card">
+        <h2>Grid Carbon Intensity</h2>
+        <div id="intensity" class="metric">--</div>
+        <div id="implied" class="muted">Implied from mix: --</div>
+      </div>
+      <div class="card">
+        <h2>Open-Meteo (London)</h2>
+        <div id="temp" class="metric">--</div>
+        <div id="weather-detail" class="muted">Wind: -- | Solar: --</div>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2>Generation Mix (%)</h2>
+        <div id="mix-bars">Loading...</div>
+      </div>
+      <div class="card">
+        <h2>Cross-Source Checks</h2>
+        <div id="checks-list">Loading...</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Provenance Digest (SHA-256)</h2>
+      <code id="provenance">--</code>
+    </div>
+
+    <footer>
+      API: <a href="https://an-lin-opengrid-ledger.moonlightlabs.workers.dev/api/verify" target="_blank" rel="noopener">an-lin-opengrid-ledger.moonlightlabs.workers.dev/api/verify</a>
+      &middot; Source: <a href="https://github.com/TheMoonlightLabs/opengrid-ledger" target="_blank" rel="noopener">TheMoonlightLabs/opengrid-ledger</a>
+    </footer>
+  </div>
+
+  <script>
+    const API_URL = "https://an-lin-opengrid-ledger.moonlightlabs.workers.dev/api/verify";
+
+    async function load() {
+      try {
+        const res = await fetch(API_URL);
+        const data = await res.json();
+        const g = data.grid || {};
+        const c = data.climate || {};
+
+        document.getElementById("overall-status").innerHTML =
+          `<span class="badge ${data.status}">${data.status}</span>`;
+        document.getElementById("window").textContent =
+          `${g.from || "?"} → ${g.to || "?"}`;
+
+        const actual = g.intensity_actual_gco2_kwh ?? g.intensity_forecast_gco2_kwh ?? "--";
+        document.getElementById("intensity").textContent = `${actual} gCO₂/kWh`;
+        document.getElementById("implied").textContent =
+          `Implied from mix: ${data.implied_intensity_gco2_kwh} gCO₂/kWh (${g.intensity_index || ""})`;
+
+        document.getElementById("temp").textContent = `${c.temperature_c ?? "--"} °C`;
+        document.getElementById("weather-detail").textContent =
+          `Wind: ${c.wind_speed_kmh ?? "--"} km/h | Solar: ${c.shortwave_radiation_wm2 ?? "--"} W/m²`;
+
+        const mix = g.generation_mix_pct || {};
+        const sorted = Object.entries(mix).sort((a, b) => b[1] - a[1]);
+        document.getElementById("mix-bars").innerHTML = sorted
+          .map(
+            ([fuel, pct]) => `
+            <div class="bar-row">
+              <span class="bar-label">${fuel}</span>
+              <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, pct)}%"></div></div>
+              <span class="bar-val">${pct.toFixed(1)}%</span>
+            </div>`
+          )
+          .join("");
+
+        document.getElementById("checks-list").innerHTML = (data.checks || [])
+          .map(
+            (chk) => `
+            <div class="check-item">
+              <span class="badge ${chk.status}">${chk.status}</span>
+              <strong>${chk.id}</strong><br/>
+              <span class="muted">${chk.detail}</span>
+            </div>`
+          )
+          .join("");
+
+        document.getElementById("provenance").textContent = data.provenance_sha256 || "--";
+      } catch (err) {
+        document.getElementById("overall-status").textContent = "Error";
+        document.getElementById("window").textContent = err.message;
+      }
+    }
+
+    load();
+  </script>
+</body>
+</html>
