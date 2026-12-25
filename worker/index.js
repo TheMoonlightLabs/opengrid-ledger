@@ -154,7 +154,7 @@ export default {
           JSON.stringify({
             service: "opengrid-ledger",
             status: "ok",
-            endpoints: ["/api/grid", "/api/climate", "/api/verify"],
+            endpoints: ["/api/grid", "/api/climate", "/api/verify", "/api/worldbank"],
           }),
           { status: 200, headers: CORS_HEADERS }
         );
@@ -181,6 +181,25 @@ export default {
           implied_intensity_gco2_kwh: report.implied_intensity_gco2_kwh,
         });
         return new Response(JSON.stringify(report), { status: 200, headers: CORS_HEADERS });
+      }
+
+      if (url.pathname === "/api/worldbank") {
+        const countries = url.searchParams.get("countries") || "GBR;USA;DEU";
+        const wbUrl = `https://api.worldbank.org/v2/country/${encodeURIComponent(countries)}/indicator/EG.FEC.RNEW.ZS?format=json&per_page=15`;
+        const raw = await fetchJson(wbUrl);
+        const rows = Array.isArray(raw) && Array.isArray(raw[1]) ? raw[1] : [];
+        const records = rows
+          .filter((r) => r.value !== null && r.value !== undefined)
+          .map((r) => ({
+            country_iso3: r.countryiso3code,
+            country: r.country?.value || null,
+            year: Number(r.date),
+            renewable_pct: Number(r.value),
+          }));
+        return new Response(JSON.stringify({ source: "world_bank", indicator: "EG.FEC.RNEW.ZS", records }), {
+          status: 200,
+          headers: CORS_HEADERS,
+        });
       }
 
       return new Response(JSON.stringify({ error: "Not found" }), { status: 404, headers: CORS_HEADERS });
